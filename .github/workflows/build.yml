@@ -1,0 +1,105 @@
+name: Build
+# Starts when the code repository names a commit in the file "commit". What the steps do is not said here, because everybody
+# can read this log: only how many there are, and which one failed.
+on:
+  push:
+    branches: [main]
+    paths: [commit]
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BUILD_FROM: 1000
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Get ready
+        shell: bash
+        env:
+          CODE_KEY: ${{ secrets.CODE_KEY }}
+        run: bash .github/fetch.sh "$RUNNER_TEMP/code"
+      - name: Build
+        id: job
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          JINI_HOME: ${{ github.repository }}
+        run: |
+          export JINI_BUILD=$((GITHUB_RUN_NUMBER + BUILD_FROM)) JINI_SHA=$(cat commit)
+          echo "Build $JINI_BUILD"
+          cd "$RUNNER_TEMP/code" && node .github/run-job.mjs desktop-tauri
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXE: ${{ steps.job.outputs.exe }}
+          SIG: ${{ steps.job.outputs.sig }}
+          JSON: ${{ steps.job.outputs.json }}
+        run: |
+          [ -n "$EXE" ] && [ -n "$JSON" ] || { echo "It was not signed, so it is not published"; exit 1; }
+          N=$((GITHUB_RUN_NUMBER + BUILD_FROM))
+          gh release create "jini-test-build-$N" "$EXE" "$JSON" "$RUNNER_TEMP/code/Jini-Setup.exe" --prerelease --title "Jini 0.1.$N, test" --notes "A test version."
+          gh release view jini-test-latest > /dev/null 2>&1 || gh release create jini-test-latest --prerelease --title "The newest test version" --notes "Only apps with test updates switched on look here."
+          gh release upload jini-test-latest "$RUNNER_TEMP/code/Jini-Setup.exe" "$JSON" --clobber
+
+  phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Get ready
+        env:
+          CODE_KEY: ${{ secrets.CODE_KEY }}
+        run: |
+          bash .github/fetch.sh "$RUNNER_TEMP/code"
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          echo "$(curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip.sha256)  $RUNNER_TEMP/gradle.zip" | sha256sum -c --quiet
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP" && echo "$RUNNER_TEMP/gradle-8.9/bin" >> "$GITHUB_PATH"
+      - name: Build
+        id: job
+        env:
+          SECRET_JINI_PHONE_KEY: ${{ secrets.JINI_PHONE_KEY }}
+          SECRET_JINI_PHONE_KEY_PASSWORD: ${{ secrets.JINI_PHONE_KEY_PASSWORD }}
+          JINI_HOME: ${{ github.repository }}
+        run: |
+          export JINI_BUILD=$((GITHUB_RUN_NUMBER + BUILD_FROM)) JINI_SHA=$(cat commit)
+          cd "$RUNNER_TEMP/code" && node .github/run-job.mjs android phone
+      - name: Publish
+        if: steps.job.outputs.ok == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view jini-phone-test > /dev/null 2>&1 || gh release create jini-phone-test --prerelease --title "Jini for Android, test" --notes "The newest test version of the phone app. It keeps itself up to date from here."
+          gh release upload jini-phone-test "$RUNNER_TEMP/code/phone/Jini.apk" "$RUNNER_TEMP/code/phone/phone.json" --clobber
