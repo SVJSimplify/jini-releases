@@ -1,0 +1,67 @@
+name: Check
+# Builds and tests the commit in "commit" on a branch ci/<name>. Publishes nothing and gets no signing key.
+on:
+  push:
+    branches: ['ci/**']
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BUILD_FROM: 1000
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Get ready
+        shell: bash
+        env:
+          CODE_KEY: ${{ secrets.CODE_KEY }}
+        run: bash .github/fetch.sh "$RUNNER_TEMP/code"
+      - name: Build and test
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JINI_HOME: ${{ github.repository }}
+        run: |
+          export JINI_BUILD=$((GITHUB_RUN_NUMBER + BUILD_FROM)) JINI_SHA=$(cat commit)
+          cd "$RUNNER_TEMP/code" && node .github/run-job.mjs desktop-tauri
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Get ready
+        env:
+          CODE_KEY: ${{ secrets.CODE_KEY }}
+        run: |
+          bash .github/fetch.sh "$RUNNER_TEMP/code"
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          echo "$(curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip.sha256)  $RUNNER_TEMP/gradle.zip" | sha256sum -c --quiet
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP" && echo "$RUNNER_TEMP/gradle-8.9/bin" >> "$GITHUB_PATH"
+      - name: Build and test
+        env:
+          JINI_HOME: ${{ github.repository }}
+        run: |
+          export JINI_BUILD=$((GITHUB_RUN_NUMBER + BUILD_FROM)) JINI_SHA=$(cat commit)
+          cd "$RUNNER_TEMP/code" && node .github/run-job.mjs android
